@@ -1055,10 +1055,13 @@
         zero changes are instant. changing the shape, edge or dispersion replaces the whole set of
         modes, so those changes cross-fade over the same time instead. in a momentary mode,
         releasing the plate lets the figure decay.<br><br>
-        <b>3d</b> tilts the plate so you can walk around it. with <b>smooth</b>, the figure is laid
-        over a surface that moves with the plate's displacement at the <b>motion</b> rate under
-        Rendering, so it rides on the wave that makes it; <b>relief</b> exaggerates the height, and
-        <b>plate: hidden</b> drops the sheet so only the lines and contours stand in space. with
+        <b>3d</b> tilts the plate so you can walk around it. with <b>smooth</b> nodal lines or
+        contours, each line stays flat in its own plane: a contour ring rises and falls as a whole,
+        by its level and the sign of the lobe it rings, at the <b>motion</b> rate under Rendering —
+        a terraced picture of the vibration, with no line bent by it. the nodal lines stay at rest,
+        and the sheet lies flat and translucent so rings below it still show. with density, the
+        shading is laid over a surface that moves with the plate's displacement. <b>relief</b>
+        exaggerates the height, and <b>plate: hidden</b> drops the sheet. with
         <b>grains</b>, the plate stays flat and the grains hop above it, as high as the plate shakes
         under them: they fly off the moving regions and lie still on the nodal lines. <b>hop</b> sets
         how high. <b>orbit</b>, <b>elevation</b> and <b>zoom</b> place the camera, and <b>auto orbit</b>
@@ -3639,6 +3642,7 @@ const ampBuf = new Float32Array(MAXMODES * NH * 2);
 const styleModeBuf = new Float32Array(MAXMODES * 4);
 
 let fieldValid = false, fieldDirty = true, snapPending = false, blend = 1;
+let fieldGen = 0;                    // bumps whenever the field is re-solved, for the 3d rings
 
 // a new mode set: the next frame freezes what is on screen and fades from it
 function styleCatalogueChanged() {
@@ -3801,6 +3805,7 @@ function drawStyled(dt, bg) {
     bindPoly(5); gl.uniform1i(uR.uPoly, 5); gl.uniform1i(uR.uSides, polySides());
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     fieldDirty = false;
+    fieldGen++;
     if (!fieldValid) { fieldValid = true; blend = 1; }
   }
   const srcOld = fieldTex[fOld], srcNew = fieldTex[fNew], srcBlend = blend;
@@ -3842,7 +3847,7 @@ function drawStyled(dt, bg) {
   gl.uniform1i(uS.uFingerN, fingers.length);
   // 3d with the plate hidden: first the lines' coverage alone, kept aside for the
   // mesh to cut the sheet away with, then the picture as usual over it
-  if (view3d && plateHidden3d()) {
+  if (view3d && plateHidden3d() && smoothSub === 'density') {
     gl.uniform1i(uS.uInk, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     copyInk();
@@ -3899,11 +3904,17 @@ document.getElementById('btn-nodes').addEventListener('click', () => setShowNode
 /* ================================================================
    3d view — the plate as a surface you can walk around
 
-   smooth: the picture is drawn as usual, copied to a texture, and draped
+   density: the picture is drawn as usual, copied to a texture, and draped
    over a mesh of the plate. each vertex is lifted by the plate's
    instantaneous displacement at the slowed motion rate, the same
-   superposition the grains' motion field shows, so the figure rides on
-   the wave that makes it. with the plate hidden, only the lines are kept.
+   superposition the grains' motion field shows. with the plate hidden,
+   only the shading is kept.
+
+   nodal lines and contours: the lines are traced on the cpu and drawn
+   as ribbons, each one flat in its own horizontal plane. a contour ring
+   rises and falls as a whole: its height is its level, signed by the
+   lobe it rings, times the plate's oscillation — a terraced stand-in for
+   the surface, with no line bent by it. the nodal lines stay at rest.
 
    grains: the plate stays flat, as a real one looks to the eye, and the
    grains are drawn as points above it. each hops in its own rhythm, as
@@ -3982,6 +3993,9 @@ in vec3 vN, vP;
 out vec4 fragColor;
 uniform sampler2D uView, uInk;
 uniform int   uCut;           // 1: keep only the lines, by their coverage
+uniform int   uSolid;         // 1: a bare sheet of uSolidCol, uAlpha opaque, under floating lines
+uniform vec3  uSolidCol;
+uniform float uAlpha;
 uniform vec3  uL, uEye;
 uniform float uShade;
 ${GLSL_COMMON}
@@ -3999,7 +4013,7 @@ void main() {
     inside = true;
   }
   if (!inside) discard;
-  vec3 base = texture(uView, vUV).rgb;
+  vec3 base = uSolid == 1 ? uSolidCol : texture(uView, vUV).rgb;
   vec3 N = normalize(vN);
   if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(uEye - vP);
@@ -4016,7 +4030,68 @@ void main() {
     base = base / max(max(base.r, max(base.g, base.b)), 1e-3) * max(max(base.r, max(base.g, base.b)), a * 0.9);
   }
   vec3 col = base * mix(1.0, (0.3 + 0.9 * diff) * back, uShade) + vec3(0.35 * spec * uShade * back);
-  fragColor = vec4(col, a);
+  fragColor = vec4(col, uSolid == 1 ? uAlpha : a);
+}`;
+
+/* flat ribbons for the 3d lines. each segment is a quad widened in screen
+   space, so a line keeps its pixel width at any angle. its corners sit on the
+   mitre of the polyline's bend, so neighbouring quads meet edge to edge and
+   never overlap (an overlap would fight itself for depth and speckle). aPt is
+   this point of the polyline, aNb its neighbours (prev, next; either is the
+   point itself at an open end), all in the plate box; aMeta: side (±1),
+   level × lobe sign, kind (0 contour, 1 nodal line among contours, 2 nodal
+   line on its own). */
+const VERT_RING = `#version 300 es
+precision highp float;
+layout(location=0) in vec2 aPt;
+layout(location=1) in vec4 aNb;
+layout(location=2) in vec3 aMeta;
+uniform mat4  uMVP;
+uniform vec2  uPW, uVP;
+uniform float uRot, uOsc;
+uniform vec3  uHalfW;
+out float vSide, vHW;
+flat out int vKind;
+vec4 proj(vec2 q, float y) {
+  float cr = cos(uRot), sr = sin(uRot);
+  vec2 l = (q - 0.5) * uPW;
+  vec2 r = vec2(cr * l.x - sr * l.y, sr * l.x + cr * l.y);
+  return uMVP * vec4(r.x, y, -r.y, 1.0);
+}
+void main() {
+  int kind = int(aMeta.z + 0.5);
+  // a hair above the sheet, so a ring passing through its plane never fights it for depth
+  float y = aMeta.y * uOsc + 0.002;
+  vec4 a = proj(aPt, y), p = proj(aNb.xy, y), n = proj(aNb.zw, y);
+  vec2 sa = a.xy / a.w * uVP * 0.5, sp = p.xy / p.w * uVP * 0.5, sn = n.xy / n.w * uVP * 0.5;
+  vec2 d0 = sa - sp, d1 = sn - sa;
+  bool h0 = length(d0) > 1e-4, h1 = length(d1) > 1e-4;
+  d0 = h0 ? normalize(d0) : vec2(1.0, 0.0);
+  d1 = h1 ? normalize(d1) : d0;
+  if (!h0) d0 = d1;
+  vec2 tg = d0 + d1;
+  tg = length(tg) > 1e-4 ? normalize(tg) : d1;
+  vec2 nm = vec2(-tg.y, tg.x);
+  float hw = kind == 0 ? uHalfW.x : kind == 1 ? uHalfW.y : uHalfW.z;
+  hw += 0.75;                                  // room for the antialiased edge
+  // the mitre lengthens on a bend; capped, so a hairpin cannot spike
+  float m = hw / max(dot(nm, vec2(-d1.y, d1.x)), 0.35);
+  gl_Position = a + vec4(nm * aMeta.x * m / (uVP * 0.5) * a.w, 0.0, 0.0);
+  vSide = aMeta.x; vHW = hw; vKind = kind;
+}`;
+const FRAG_RING = `#version 300 es
+precision highp float;
+in float vSide, vHW;
+flat in int vKind;
+uniform vec3  uContour, uNode, uLine;
+uniform float uCOp;
+out vec4 fragColor;
+void main() {
+  float a = clamp((1.0 - abs(vSide)) * vHW - 0.25, 0.0, 1.0);
+  vec3 c = vKind == 0 ? uContour : vKind == 1 ? uNode : uLine;
+  if (vKind == 0) a *= uCOp;
+  if (a <= 0.003) discard;
+  fragColor = vec4(c, a);
 }`;
 
 /* grains above a flat plate. a_p is the grain in the plate box; the hop is
@@ -4048,8 +4123,78 @@ const progDisp = program(VERT_QUAD, FRAG_DISP);
 const progMesh = program(VERT_MESH, FRAG_MESH);
 const uD = uniformsOf(progDisp, ['uMode', 'uCount', 'uScale', 'uProf', 'uGeom', 'uInner', 'uPoly', 'uSides']);
 const uMh = uniformsOf(progMesh, ['uDisp', 'uMVP', 'uPW', 'uRot', 'uRelief', 'uOrigin', 'uPlate', 'uRes',
-  'uView', 'uInk', 'uCut', 'uL', 'uEye', 'uShade', 'uGeom', 'uInner', 'uPoly', 'uSides']);
+  'uView', 'uInk', 'uCut', 'uSolid', 'uSolidCol', 'uAlpha', 'uL', 'uEye', 'uShade', 'uGeom', 'uInner', 'uPoly', 'uSides']);
 const progGrain3 = program(VERT_GRAIN3, FRAG_POINT);
+const progRing = program(VERT_RING, FRAG_RING);
+const uRg = uniformsOf(progRing, ['uMVP', 'uPW', 'uVP', 'uRot', 'uOsc', 'uHalfW', 'uContour', 'uNode', 'uLine', 'uCOp']);
+
+/* ---- the 3d lines' geometry ----
+   rebuilt from the field when it changes (at most five times a second while a
+   figure is still settling) or when what is drawn changes. */
+const RING_N = 128;
+const ringVao = gl.createVertexArray(), ringBuf = gl.createBuffer();
+gl.bindVertexArray(ringVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, ringBuf);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 36, 0);
+gl.enableVertexAttribArray(1);
+gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 36, 8);
+gl.enableVertexAttribArray(2);
+gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 36, 24);
+gl.bindVertexArray(null);
+let ringCount = 0, ringKey = '', ringGen = -1, ringAt = 0, ringLn = 0;
+function ensureRings() {
+  const key = [smoothSub, P.levels, showNodes, geom, ringInner(), polySides()].join();
+  const now = performance.now();
+  if (key === ringKey && (fieldGen === ringGen || now - ringAt < 200)) return;
+  ringKey = key; ringGen = fieldGen; ringAt = now;
+  const { rms, sw, ln } = svgField(RING_N);
+  ringLn = ln;
+  const S = RING_N + 1;
+  // the standing wave's sign at a point of the plate box, bilinear on the grid
+  const swAt = (x, y) => {
+    const fx = Math.min(RING_N - 1e-6, Math.max(0, x * RING_N)), fy = Math.min(RING_N - 1e-6, Math.max(0, y * RING_N));
+    const i = fx | 0, j = fy | 0, tx = fx - i, ty = fy - j;
+    const g = k => (Number.isNaN(sw[k]) ? 0 : sw[k]);
+    const c = j * S + i;
+    return (g(c) * (1 - tx) + g(c + 1) * tx) * (1 - ty) + (g(c + S) * (1 - tx) + g(c + S + 1) * tx) * ty;
+  };
+  const lines = [];                            // { pts, closed, h, kind }
+  if (smoothSub === 'contours') {
+    const L = P.levels;
+    for (let k = 1; k < L; k++) for (const ln_ of isoLines(rms, RING_N, k / L)) {
+      // one plane per ring: the lobe it encircles decides whether it rises or falls
+      let sum = 0;
+      for (const p of ln_.pts) sum += swAt(p[0], p[1]);
+      lines.push({ ...ln_, h: (k / L) * (sum < 0 ? -1 : 1), kind: 0 });
+    }
+    if (showNodes) for (const ln_ of isoLines(sw, RING_N, 0)) lines.push({ ...ln_, h: 0, kind: 1 });
+  } else {
+    for (const ln_ of isoLines(sw, RING_N, 0)) lines.push({ ...ln_, h: 0, kind: 2 });
+  }
+  let nseg = 0;
+  for (const l of lines) nseg += l.pts.length - 1 + (l.closed ? 1 : 0);
+  const v = new Float32Array(nseg * 6 * 9);
+  let o = 0;
+  for (const l of lines) {
+    const P_ = l.pts, n = P_.length, m = n - 1 + (l.closed ? 1 : 0);
+    // a point with its two neighbours; an open end is its own missing neighbour
+    const put = (i, side) => {
+      const a = P_[i % n];
+      const pv = l.closed ? P_[(i - 1 + n) % n] : P_[Math.max(0, i - 1)];
+      const nx = l.closed ? P_[(i + 1) % n] : P_[Math.min(n - 1, i + 1)];
+      v[o++] = a[0]; v[o++] = a[1]; v[o++] = pv[0]; v[o++] = pv[1]; v[o++] = nx[0]; v[o++] = nx[1];
+      v[o++] = side; v[o++] = l.h; v[o++] = l.kind;
+    };
+    for (let i = 0; i < m; i++) {
+      put(i, 1); put(i, -1); put(i + 1, 1);
+      put(i, -1); put(i + 1, -1); put(i + 1, 1);
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, ringBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, v, gl.DYNAMIC_DRAW);
+  ringCount = nseg * 6;
+}
 const uG3 = uniformsOf(progGrain3, ['uRms', 'uMVP', 'uPW', 'uRot', 'uHop', 'uTime', 'uSize', 'uPx', 'uColor']);
 
 // the mesh: a regular grid over the plate box, two triangles per cell
@@ -4178,7 +4323,10 @@ function pick3d(px, py) {
 // runs at the end of frame(), over the 2d picture already in the drawing buffer
 function draw3d(n, dt) {
   ensureViewTex();
-  const grains = style === 'grains', cut = plateHidden3d();
+  const grains = style === 'grains';
+  // nodal lines and contours float as flat rings; density keeps the draped surface
+  const rings = style === 'smooth' && smoothSub !== 'density';
+  const cut = plateHidden3d() && !rings;
   gl.disable(gl.SCISSOR_TEST);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, texView);
@@ -4215,8 +4363,9 @@ function draw3d(n, dt) {
   gl.uniformMatrix4fv(uMh.uMVP, false, cam.mvp);
   gl.uniform2f(uMh.uPW, pw, ph);
   gl.uniform1f(uMh.uRot, plateAngle());
-  // a sanded plate is seen flat; its motion shows in the grains instead
-  gl.uniform1f(uMh.uRelief, grains ? 0 : P.v3relief * 0.12);
+  // a sanded plate is seen flat; its motion shows in the grains instead.
+  // under the rings, likewise: the rings carry the motion
+  gl.uniform1f(uMh.uRelief, grains || rings ? 0 : P.v3relief * 0.12);
   gl.uniform2f(uMh.uOrigin, origin[0], origin[1]);
   gl.uniform2f(uMh.uPlate, plate[0], plate[1]);
   gl.uniform2f(uMh.uRes, W, H);
@@ -4231,9 +4380,47 @@ function draw3d(n, dt) {
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, texDisp); gl.uniform1i(uMh.uDisp, 1);
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, texInk); gl.uniform1i(uMh.uInk, 2);
   gl.uniform1i(uMh.uCut, cut ? 1 : 0);
-  if (cut) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
-  gl.drawElements(gl.TRIANGLES, meshCount, gl.UNSIGNED_SHORT, 0);
-  gl.disable(gl.BLEND);
+  gl.uniform1i(uMh.uSolid, rings ? 1 : 0);
+  if (rings) {
+    ensureRings();
+    const bare = hex2rgb(colCanvas).map(c => c + (1 - c) * 0.035);
+    const pc = hex2rgb(colPlate);
+    const sheet = smoothSub === 'contours' ? bare.map((c, i) => c + (pc[i] - c) * P.popac) : bare;
+    gl.uniform3f(uMh.uSolidCol, sheet[0], sheet[1], sheet[2]);
+    gl.uniform1f(uMh.uAlpha, 0.6);
+
+    // the rings first, so the translucent sheet tints those below it and not those above
+    const lw = P.linew * (capturing ? (H / Math.max(1, innerHeight)) : Math.min(window.devicePixelRatio || 1, 2));
+    const spc = spec.find(x => x.n - 1 === ringLn);
+    const th = 2 * Math.PI * (spc ? spc.f : P.freq * (ringLn + 1)) * t * P.motion;
+    gl.useProgram(progRing);
+    gl.bindVertexArray(ringVao);
+    gl.uniformMatrix4fv(uRg.uMVP, false, cam.mvp);
+    gl.uniform2f(uRg.uPW, pw, ph);
+    gl.uniform2f(uRg.uVP, frame_[2], frame_[3]);
+    gl.uniform1f(uRg.uRot, plateAngle());
+    gl.uniform1f(uRg.uOsc, P.v3relief * 0.12 * Math.cos(th) * envLevel());
+    gl.uniform3f(uRg.uHalfW, lw * 0.35, lw * 0.8, lw * 0.5);
+    gl.uniform3fv(uRg.uContour, hex2rgb(colContour));
+    gl.uniform3fv(uRg.uNode, hex2rgb(colNode));
+    gl.uniform3fv(uRg.uLine, PAL_HI[palette] || PAL_HI[0]);
+    gl.uniform1f(uRg.uCOp, P.copac);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, ringCount);
+    if (plate3d) {
+      gl.depthMask(false);
+      gl.useProgram(progMesh);
+      gl.bindVertexArray(meshVao);
+      gl.drawElements(gl.TRIANGLES, meshCount, gl.UNSIGNED_SHORT, 0);
+      gl.depthMask(true);
+    }
+    gl.disable(gl.BLEND);
+  } else {
+    if (cut) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
+    gl.drawElements(gl.TRIANGLES, meshCount, gl.UNSIGNED_SHORT, 0);
+    gl.disable(gl.BLEND);
+  }
 
   if (grains && showGrains && grainCount > 0) {
     gl.useProgram(progGrain3);
@@ -6455,19 +6642,20 @@ function svgField(N) {
     rms[c] /= mx || 1;
     sw[c] = acc[c * NH * 2 + ln * 2] * cp + acc[c * NH * 2 + ln * 2 + 1] * sp;
   }
-  return { rms, sw };
+  return { rms, sw, ln };
 }
 
 /* iso-lines of f at one level. each crossing is keyed by the grid edge it sits
    on, so segments from neighbouring cells meet exactly and chain into
-   polylines. returns an svg path in plate pixels (y up). */
-function isoPath(f, N, level, pw, ph) {
+   polylines. returns them in the plate box ([0, 1]², y up), each with
+   whether it closes on itself. */
+function isoLines(f, N, level) {
   const S = N + 1, pt = new Map(), nb = new Map();
   const at = (k, a, b, ia, ib) => {             // crossing on edge k between vertices ia, ib
     if (!pt.has(k)) {
       const t = (level - a) / (b - a);
       const xa = ia % S, ya = (ia / S) | 0, xb = ib % S, yb = (ib / S) | 0;
-      pt.set(k, [(xa + (xb - xa) * t) / N * pw, (ya + (yb - ya) * t) / N * ph]);
+      pt.set(k, [(xa + (xb - xa) * t) / N, (ya + (yb - ya) * t) / N]);
     }
     return k;
   };
@@ -6494,27 +6682,30 @@ function isoPath(f, N, level, pw, ph) {
     }
   }
   const used = new Set(), out = [];
-  const f1 = v => v.toFixed(1);
   const walk = start => {
-    let prev = null, cur = start;
-    const p0 = pt.get(start);
-    let d = 'M' + f1(p0[0]) + ' ' + f1(p0[1]);
+    let prev = null, cur = start, closed = false;
+    const pts = [pt.get(start)];
     used.add(cur);
     for (;;) {
       const nx = (nb.get(cur) || []).find(k => k !== prev && !used.has(k));
       if (nx === undefined) {
-        if ((nb.get(cur) || []).includes(start) && prev !== start && cur !== start) d += 'Z';
+        closed = (nb.get(cur) || []).includes(start) && prev !== start && cur !== start;
         break;
       }
-      const p = pt.get(nx);
-      d += 'L' + f1(p[0]) + ' ' + f1(p[1]);
+      pts.push(pt.get(nx));
       used.add(nx); prev = cur; cur = nx;
     }
-    out.push(d);
+    out.push({ pts, closed });
   };
   for (const [k, v] of nb) if (v.length === 1 && !used.has(k)) walk(k);   // open runs first
   for (const k of nb.keys()) if (!used.has(k)) walk(k);                 // then closed loops
-  return out.join('');
+  return out;
+}
+// the same lines as an svg path in plate pixels (y up)
+function isoPath(f, N, level, pw, ph) {
+  const f1 = v => v.toFixed(1);
+  return isoLines(f, N, level).map(({ pts, closed }) =>
+    pts.map((p, i) => (i ? 'L' : 'M') + f1(p[0] * pw) + ' ' + f1(p[1] * ph)).join('') + (closed ? 'Z' : '')).join('');
 }
 
 function exportSvg() {
