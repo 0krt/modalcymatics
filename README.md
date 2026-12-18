@@ -16,8 +16,9 @@ A switch at the top of the panel picks one of two simulations:
   sends out circular waves at its own frequency (in hertz), phase, amplitude,
   falloff and taper; there are no modes and no reflections, the waves only add
   where they meet. The sheet shows the moving waves or the time-averaged pattern,
-  square or round, flat or in 3d relief, and the sand settles where the waves
-  cancel. Wave speed and sheet size set the ripple length (λ = speed / f).
+  square or round, flat or in 3d relief (with an adjustable slab thickness),
+  in the shared palette or a custom gradient with its own editor, and the sand
+  (off at first in this view) settles where the waves cancel. Wave speed and sheet size set the ripple length (λ = speed / f).
   Drivers at the same frequency make a still pattern; at different frequencies
   the pattern drifts at the beat, and pairs that beat much faster than the
   averaging time stop patterning together. Output plays each driver as a sine,
