@@ -1128,39 +1128,14 @@
         <button class="tool" type="button" data-itcurve="1" title="holds near the driver, then falls away smoothly">gauss</button>
         <button class="tool" type="button" data-itcurve="2" title="fades in a straight line to flat">linear</button>
       </div>
-      <div class="sublabel">colours</div>
-      <div class="toolrow" id="icol-row">
-        <button class="tool active" type="button" data-icol="0" title="the palette under Sand">palette</button>
-        <button class="tool" type="button" data-icol="1" title="a gradient of your own">custom</button>
-      </div>
-      <div id="igrad-wrap" hidden>
-        <select aria-label="Gradient preset" id="igrad-preset">
-          <option value="">preset…</option>
-        </select>
-        <div class="igrad" id="igrad">
-          <div class="igrad-bar" id="igrad-bar" title="click to add a stop"></div>
-          <div id="igrad-stops"></div>
-        </div>
-        <div class="igrad-ends"><span>trough · still</span><span>crest · loud</span></div>
-        <div class="colorrow">
-          <label for="igrad-col">selected stop<input type="color" id="igrad-col" value="#ffffff"></label>
-        </div>
-        <div class="btnrow">
-          <button class="act" type="button" id="igrad-del">remove stop</button>
-          <button class="act" type="button" id="igrad-flip">reverse</button>
-        </div>
-      </div>
-      <div class="colorrow">
-        <label for="icol-edge">sheet edge (3d)<input type="color" id="icol-edge" value="#3a3f4a"></label>
-      </div>
       <div class="hint" id="i-ifield">
         the sheet here has no modes: it is an open surface, and the waves cross it and leave at the
         edge without bouncing back. what you see is only the drivers' waves added together.<br><br>
         <b>wave</b> shows the surface as it moves, slowed down by <b>ripple motion</b> (the real
         frequencies are far too fast to see). <b>pattern</b> shows how strongly each point shakes on
         average: bright where the waves reinforce, dark where they cancel. the sand settles in the
-        dark places. <b>off</b> leaves only the sand. the colours are the <b>palette</b> under
-        Sand.<br><br>
+        dark places. <b>off</b> leaves only the sand. the colours are set under Sand → Rendering
+        (<b>sheet colours</b>).<br><br>
         <b>wave speed</b> and <b>sheet size</b> turn hertz into ripple size: a wave is
         <code>speed / frequency</code> long, so a faster sheet or a lower note gives longer waves, and a
         bigger sheet fits more of them.<br><br>
@@ -1169,7 +1144,7 @@
         frequency (a 1 hz gap moves it once a second, the beat you can hear); if that is much faster
         than the averaging time, the two waves no longer form a pattern together and the sand only
         sees how strongly each shakes on its own.<br><br>
-        <b>colours</b>: <b>palette</b> uses the palette under Sand; <b>custom</b> paints the sheet
+        <b>sheet colours</b> (under Sand → Rendering): <b>palette</b> uses the palette there; <b>custom</b> paints the sheet
         with a gradient of your own. its left end is the deepest trough (wave) or the stillest
         place (pattern), its right end the highest crest or the loudest place. click the strip to add
         a stop, drag a stop to move it, pick its colour below, and double-click it (or press delete)
@@ -1320,6 +1295,33 @@
         <option value="2">ember</option>
         <option value="3">mono</option>
       </select>
+      <div class="interf-only" id="icol-block">
+        <div class="sublabel">sheet colours</div>
+        <div class="toolrow" id="icol-row">
+          <button class="tool active" type="button" data-icol="0" title="the palette above">palette</button>
+          <button class="tool" type="button" data-icol="1" title="a gradient of your own">custom</button>
+        </div>
+        <div id="igrad-wrap" hidden>
+          <select aria-label="Gradient preset" id="igrad-preset">
+            <option value="">preset…</option>
+          </select>
+          <div class="igrad" id="igrad">
+            <div class="igrad-bar" id="igrad-bar" title="click to add a stop"></div>
+            <div id="igrad-stops"></div>
+          </div>
+          <div class="igrad-ends"><span>trough · still</span><span>crest · loud</span></div>
+          <div class="colorrow">
+            <label for="igrad-col">selected stop<input type="color" id="igrad-col" value="#ffffff"></label>
+          </div>
+          <div class="btnrow">
+            <button class="act" type="button" id="igrad-del">remove stop</button>
+            <button class="act" type="button" id="igrad-flip">reverse</button>
+          </div>
+        </div>
+        <div class="colorrow" style="margin-top:8px">
+          <label for="icol-edge">sheet edge (3d)<input type="color" id="icol-edge" value="#3a3f4a"></label>
+        </div>
+      </div>
       <div class="toolrow">
         <button class="tool active" id="btn-grains">grains</button>
         <button class="tool active" id="btn-driver">driver dot</button>
