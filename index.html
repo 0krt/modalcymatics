@@ -1116,6 +1116,17 @@
         <button class="tool" type="button" data-ifield="1" title="where the waves reinforce (bright) and cancel (dark), averaged over time">pattern</button>
         <button class="tool" type="button" data-ifield="2" title="only the sand">off</button>
       </div>
+      <div class="sublabel">contours</div>
+      <div class="toolrow" id="icont-row">
+        <button class="tool" type="button" id="btn-icont" aria-pressed="false" title="lines of equal height (wave) or equal strength (pattern)">contours</button>
+        <button class="tool active" type="button" id="btn-icfill" aria-pressed="true" title="the field's colours under the lines; off leaves the lines alone">fill under</button>
+      </div>
+      <div id="icont-wrap" hidden>
+        <div id="params-icont"></div>
+        <div class="colorrow">
+          <label for="icol-line">lines<input type="color" id="icol-line" value="#f4ecd8"></label>
+        </div>
+      </div>
       <div class="sublabel">sheet</div>
       <div class="toolrow" id="ishape-row">
         <button class="tool active" type="button" data-ishape="0">square</button>
@@ -1144,6 +1155,10 @@
         frequency (a 1 hz gap moves it once a second, the beat you can hear); if that is much faster
         than the averaging time, the two waves no longer form a pattern together and the sand only
         sees how strongly each shakes on its own.<br><br>
+        <b>contours</b> draws lines at even steps of what is shown: equal height for <b>wave</b>,
+        equal strength for <b>pattern</b> (<b>levels</b> sets how many). in 3d the sheet is lifted by
+        the same value, so each line lies flat at its own height. turn <b>fill under</b> off for the
+        lines alone, in 2d and 3d.<br><br>
         <b>sheet colours</b> (under Sand → Rendering): <b>palette</b> uses the palette there; <b>custom</b> paints the sheet
         with a gradient of your own. its left end is the deepest trough (wave) or the stillest
         place (pattern), its right end the highest crest or the loudest place. click the strip to add
@@ -2525,6 +2540,10 @@ const IFIELD_PARAMS = [
     fmt: v => v < 0.00005 ? 'still' : (v * 440).toFixed(2) + ' /s at 440' },
   { id: 'icoh',    label: 'averaging time', min: 5, max: 2000, step: 1,      value: 150,   dp: 0, unit: ' ms', log: true },
 ];
+const ICONT_PARAMS = [
+  { id: 'ilevels', label: 'levels',     min: 2,   max: 32, step: 1,    value: 10,  dp: 0 },
+  { id: 'ilinew',  label: 'line width', min: 0.5, max: 5,  step: 0.05, value: 1.4, dp: 2, unit: ' px' },
+];
 const IMIDI_PARAMS = [
   { id: 'ivoices', label: 'voices', min: 1, max: IF_N, step: 1, value: IF_N, dp: 0 },
 ];
@@ -2536,7 +2555,7 @@ const PB = {};
 let modOffset = {};
 [PLATE_PARAMS, UNIT_PARAMS, DRIVE_PARAMS, DRIVEPT_PARAMS, GRAIN_PARAMS, ENV_PARAMS, GRAINCOL_PARAMS,
  RENDER_PARAMS, STYLE_PARAMS, VIEW3D_PARAMS, AUDIO_PARAMS, EQ_PARAMS, MIDI_PARAMS, EXPORT_PARAMS,
- ...IDRV_PARAMS, IFIELD_PARAMS, IMIDI_PARAMS]
+ ...IDRV_PARAMS, IFIELD_PARAMS, ICONT_PARAMS, IMIDI_PARAMS]
   .forEach(list => list.forEach(d => { paramById[d.id] = d; P[d.id] = d.value; PB[d.id] = d.value; }));
 
 let geom = 'rect', edge = 'supported', disp = 'plate', waveform = 'sine', medium = 'sand';
@@ -4643,7 +4662,7 @@ function draw3d(n, dt) {
   const grains = ifv || style === 'grains';
   // nodal lines and contours float as flat rings; density keeps the draped surface
   const rings = !ifv && style === 'smooth' && smoothSub !== 'density';
-  const cut = !ifv && plateHidden3d() && !rings;
+  const cut = ifv ? ifCut3d() : plateHidden3d() && !rings;
   gl.disable(gl.SCISSOR_TEST);
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, texView);
@@ -4751,7 +4770,7 @@ function draw3d(n, dt) {
   }
 
   // the interference sheet as a slab: its underside, then its sides
-  const thick = ifv ? P.v3thick * 0.06 : 0;
+  const thick = ifv && !cut ? P.v3thick * 0.06 : 0;
   if (thick > 0.0005) {
     const ec = hex2rgb(iEdge);
     gl.uniform1f(uMh.uOffY, -thick);
@@ -6056,7 +6075,8 @@ function snapshotPatch() {
             maps: midiMappings.map(m => ({ key: m.key, cc: m.cc, lo: m.lo, hi: m.hi })) },
     interf: { view: simView, on: [...iOn], field: iField, round: iRound, taper: iTaperCurve, notes: iNotes, sel: iSel,
               grains: simView === 'interf' ? showGrains : grainsIf,
-              colors: { custom: iCustom, stops: iGrad.map(g => [+g.p.toFixed(4), g.c]), edge: iEdge } },
+              colors: { custom: iCustom, stops: iGrad.map(g => [+g.p.toFixed(4), g.c]), edge: iEdge },
+              contours: { on: iContours, fill: iCFill, color: iLineCol } },
   };
 }
 
@@ -7125,7 +7145,13 @@ function exportSvg() {
   const body = [];
   const bg = hex2rgb(colCanvas);
   // the interference field has no lines to trace: it goes in as a picture under the grains
-  if (ifv && iField !== 2) body.push('<image width="' + r2(pw) + '" height="' + r2(ph) + '" preserveAspectRatio="none" href="' + ifFieldPng(512) + '"/>');
+  if (ifv && iField !== 2 && (!iContours || iCFill)) body.push('<image width="' + r2(pw) + '" height="' + r2(ph) + '" preserveAspectRatio="none" href="' + ifFieldPng(512) + '"/>');
+  // its contours, as real lines over it
+  if (ifv && iContours && iField !== 2) {
+    const d = ifContourPath(SVG_N, pw, ph);
+    if (d) body.push('<path fill="none" stroke="' + iLineCol + '" stroke-width="' + r2(P.ilinew * dpr) +
+      '" stroke-linecap="round" stroke-linejoin="round" d="' + d + '"/>');
+  }
   if (style === 'grains' || ifv) {
     const dot = (lo, n, r, col) => {
       if (n <= 0) return;
@@ -7325,11 +7351,16 @@ addEventListener('blur', () => { if (keysHeld.size) { keysHeld.clear(); setHeld(
 
 const iOn = [true, true, false, false, false];
 let iField = 0;          // 0 wave, 1 pattern, 2 off
+let iContours = false;   // lines at even steps of the field shown
+let iCFill = true;       // the field's colours under them
+let iLineCol = '#f4ecd8';
+// 3d with the contours alone: the sheet is cut down to the lines
+function ifCut3d() { return iContours && !iCFill && iField !== 2; }
 let iTaperCurve = 0;     // 0 exp, 1 gauss, 2 linear
 let iNotes = true;       // midi notes play the drivers
 let iSel = 0;            // the driver the keys and wheel play
 let ifDrag = -1;         // the driver being dragged
-const IF_IDS = new Set([...IDRV_PARAMS.flat(), ...IFIELD_PARAMS, ...IMIDI_PARAMS].map(d => d.id));
+const IF_IDS = new Set([...IDRV_PARAMS.flat(), ...IFIELD_PARAMS, ...ICONT_PARAMS, ...IMIDI_PARAMS].map(d => d.id));
 const IF_FIELD_NAMES = ['wave', 'pattern', 'off'];
 const IF_TAPER_NAMES = ['exp', 'gauss', 'linear'];
 
@@ -7461,6 +7492,10 @@ uniform int   uView, uPal, uShowDrive, uSel;
 uniform vec3  uBg;
 uniform int   uCustom;           // 1: colour from the custom gradient
 uniform sampler2D uLut;          // that gradient, 256 texels across
+uniform int   uContours, uFill;  // lines at even steps of the shown value; the colours under them
+uniform int   uInk;              // 1: write only the lines' coverage (3d, lines alone)
+uniform float uLevels, uLineW;
+uniform vec3  uLineCol;
 vec3 lut(float x) { return texture(uLut, vec2(clamp(x, 0.0, 1.0) * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb; }
 vec3 palette(int p, float t) {
   float a = abs(t);
@@ -7476,15 +7511,31 @@ void main() {
   vec2 q = pc / uPlate + 0.5;
   bool inside = uRound == 1 ? length(q * 2.0 - 1.0) <= 1.0
                             : q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0;
-  if (!inside) { fragColor = vec4(uBg, 1.0); return; }
+  if (!inside) { fragColor = vec4(uInk == 1 ? vec3(0.0) : uBg, 1.0); return; }
   vec3 col = uBg;
+  float ink = 0.0;
   if (uView != 2) {
     vec2 f = ifield(q);
     // pattern: the mean energy, so the quiet places read darker than on the rms the sand uses
     float e = f.y * uEScale;
-    if (uCustom == 1) col = uView == 0 ? lut(0.5 + 0.5 * clamp(f.x * uWScale, -1.0, 1.0)) : lut(e * e);
-    else col = uView == 0 ? palette(uPal, clamp(f.x * uWScale, -1.0, 1.0)) : palette(uPal, clamp(e * e, 0.0, 1.0));
+    if (uContours == 0 || uFill == 1) {
+      if (uCustom == 1) col = uView == 0 ? lut(0.5 + 0.5 * clamp(f.x * uWScale, -1.0, 1.0)) : lut(e * e);
+      else col = uView == 0 ? palette(uPal, clamp(f.x * uWScale, -1.0, 1.0)) : palette(uPal, clamp(e * e, 0.0, 1.0));
+    }
+    if (uContours == 1) {
+      // the shown value on [0, 1] (wave: trough to crest), cut into uLevels even steps.
+      // the 3d sheet is lifted by the same value, so each line lies in one level plane
+      float c = uView == 0 ? 0.5 + 0.5 * clamp(f.x * uWScale, -1.0, 1.0) : clamp(e * e, 0.0, 1.0);
+      float x = c * uLevels, fw = fwidth(x), k = floor(x + 0.5);
+      if (k >= 1.0 && k <= uLevels - 1.0 && fw > 1e-5) {
+        float d = abs(x - k) / fw;
+        ink = 1.0 - smoothstep(uLineW * 0.5 - 0.5, uLineW * 0.5 + 0.5, d);
+        ink *= 1.0 - smoothstep(0.35, 0.5, fw);   // where the steps crowd closer than a pixel, let them go
+      }
+      col = mix(col, uLineCol, ink);
+    }
   }
+  if (uInk == 1) { fragColor = vec4(vec3(ink), 1.0); return; }
   if (uShowDrive == 1) {
     vec3 red = vec3(1.0, 0.36, 0.42);
     for (int i = 0; i < 5; i++) {
@@ -7517,7 +7568,7 @@ const progIField = program(VERT_QUAD, FRAG_IFIELD);
 const progIDisp = program(VERT_QUAD, FRAG_IDISP);
 const IF_COMMON_U = ['uS', 'uA', 'uPair', 'uTc', 'uRound', 'uWScale', 'uEScale', 'uView'];
 const uIF = uniformsOf(progIField, [...IF_COMMON_U, 'uOrigin', 'uPlate', 'uRot', 'uPal', 'uShowDrive', 'uSel', 'uBg',
-  'uCustom', 'uLut']);
+  'uCustom', 'uLut', 'uContours', 'uFill', 'uInk', 'uLevels', 'uLineW', 'uLineCol']);
 
 /* ---- the custom gradient ----
    stops of { p (0–1 along the strip), c (#rrggbb) }, sampled into a 256-entry
@@ -7598,6 +7649,20 @@ function drawIField() {
   gl.uniform3f(uIF.uBg, bg[0], bg[1], bg[2]);
   gl.uniform1i(uIF.uCustom, iCustom ? 1 : 0);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, texILut); gl.uniform1i(uIF.uLut, 3);
+  gl.uniform1i(uIF.uContours, iContours ? 1 : 0);
+  gl.uniform1i(uIF.uFill, iCFill ? 1 : 0);
+  gl.uniform1f(uIF.uLevels, Math.round(P.ilevels));
+  const dprEff = capturing ? (H / Math.max(1, innerHeight)) : Math.min(window.devicePixelRatio || 1, 2);
+  // in 3d the picture is seen at a slant, which thins its lines: draw them heavier
+  gl.uniform1f(uIF.uLineW, P.ilinew * dprEff * (view3d ? 1.8 : 1));
+  gl.uniform3fv(uIF.uLineCol, hex2rgb(iLineCol));
+  // 3d with the lines alone: their coverage first, for the mesh to cut the sheet with
+  if (view3d && ifCut3d()) {
+    gl.uniform1i(uIF.uInk, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    copyInk();
+  }
+  gl.uniform1i(uIF.uInk, 0);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 // the 3d surface's heights, into the same target the plate's displacement uses
@@ -7611,18 +7676,13 @@ function drawIDisp() {
 // the field alone as a png data url, for the svg export (same sums as the shader)
 const IF_PAL = [[[1.00, 0.82, 0.45], [0.24, 0.42, 0.62]], [[0.62, 0.93, 1.00], [0.30, 0.36, 0.80]],
                 [[1.00, 0.62, 0.28], [0.52, 0.10, 0.36]], [[1, 1, 1], [1, 1, 1]]];
-function ifFieldPng(N) {
+// the shown value at a point of the sheet: wave on [-1, 1], pattern on [0, 1]
+function ifSampler() {
   ifGather(); ifPairsAt(t);
-  const cv = document.createElement('canvas'); cv.width = cv.height = N;
-  const cx = cv.getContext('2d'), img = cx.createImageData(N, N), D = img.data;
-  const bg = hex2rgb(colCanvas), pal = IF_PAL[palette] || IF_PAL[0], env = envLevel();
+  const env = envLevel();
   const vis = t * P.imotion, th = IFS.map(d => { const c = d.f * vis; return TAU * (c - Math.floor(c)) + d.ph; });
   const A = new Float64Array(IF_N), F = new Float64Array(IF_N);
-  for (let py = 0; py < N; py++) for (let px = 0; px < N; px++) {
-    // row 0 is the bottom of the sheet: the svg's plate group is drawn y-up
-    const x = (px + 0.5) / N, y = (py + 0.5) / N, o = (py * N + px) * 4;
-    D[o + 3] = 255;
-    if (iRound && Math.hypot(x * 2 - 1, y * 2 - 1) > 1) { D[o + 3] = 0; continue; }
+  return (x, y) => {
     let w = 0, e = 0;
     for (let i = 0; i < IF_N; i++) {
       const d = IFS[i], r = Math.hypot(x - d.x, y - d.y);
@@ -7631,8 +7691,35 @@ function ifFieldPng(N) {
     }
     for (let i = 0, p = 0; i < IF_N; i++) for (let j = i + 1; j < IF_N; j++, p++)
       if (ifPairs[p * 4] > 0) e += ifPairs[p * 4] * A[i] * A[j] * Math.cos(ifPairs[p * 4 + 1] - (F[i] - F[j]));
-    const v = iField === 0 ? Math.max(-1, Math.min(1, w * env / (Math.SQRT2 * ifPeak)))
-                           : Math.min(1, Math.max(0, e) * Math.pow(env / ifPeak, 2));
+    return iField === 0 ? Math.max(-1, Math.min(1, w * env / (Math.SQRT2 * ifPeak)))
+                        : Math.min(1, Math.max(0, e) * Math.pow(env / ifPeak, 2));
+  };
+}
+// the contours as svg path data, from the same value on a grid over the sheet box
+function ifContourPath(N, pw, ph) {
+  const at = ifSampler(), S = N + 1, f = new Float32Array(S * S);
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    const x = i / N, y = j / N;
+    if (iRound && Math.hypot(x * 2 - 1, y * 2 - 1) > 1 + 1e-9) { f[j * S + i] = NaN; continue; }
+    const v = at(x, y);
+    f[j * S + i] = iField === 0 ? 0.5 + 0.5 * v : v;
+  }
+  const L = Math.round(P.ilevels);
+  let d = '';
+  for (let k = 1; k < L; k++) d += isoPath(f, N, k / L, pw, ph);
+  return d;
+}
+function ifFieldPng(N) {
+  const at = ifSampler();
+  const cv = document.createElement('canvas'); cv.width = cv.height = N;
+  const cx = cv.getContext('2d'), img = cx.createImageData(N, N), D = img.data;
+  const bg = hex2rgb(colCanvas), pal = IF_PAL[palette] || IF_PAL[0];
+  for (let py = 0; py < N; py++) for (let px = 0; px < N; px++) {
+    // row 0 is the bottom of the sheet: the svg's plate group is drawn y-up
+    const x = (px + 0.5) / N, y = (py + 0.5) / N, o = (py * N + px) * 4;
+    D[o + 3] = 255;
+    if (iRound && Math.hypot(x * 2 - 1, y * 2 - 1) > 1) { D[o + 3] = 0; continue; }
+    const v = at(x, y);
     if (iCustom) {
       const li = Math.round((iField === 0 ? 0.5 + 0.5 * v : v) * 255) * 4;
       for (let c = 0; c < 3; c++) D[o + c] = iLutBytes[li + c];
@@ -7812,7 +7899,7 @@ function ifUpdateTags() {
   const dt = document.getElementById('idrivers-tag');
   if (dt) dt.textContent = n + ' of ' + IF_N + ' on';
   const ft = document.getElementById('ifield-tag');
-  if (ft) ft.textContent = IF_FIELD_NAMES[iField] + ' · ' + (iRound ? 'round' : 'square');
+  if (ft) ft.textContent = IF_FIELD_NAMES[iField] + (iContours && iField !== 2 ? ' + contours' : '') + ' · ' + (iRound ? 'round' : 'square');
 }
 // bring every interference control in line with the state
 function ifRefresh() {
@@ -7831,6 +7918,14 @@ function ifRefresh() {
   act('[data-ifield]', b => +b.dataset.ifield === iField);
   act('[data-ishape]', b => (+b.dataset.ishape === 1) === iRound);
   act('[data-itcurve]', b => +b.dataset.itcurve === iTaperCurve);
+  act('#btn-icont', iContours);
+  act('#btn-icfill', iCFill);
+  const cw = document.getElementById('icont-wrap');
+  if (cw) cw.hidden = !iContours;
+  // contours trace the field shown; with the field off there is nothing to trace
+  ['btn-icont', 'btn-icfill'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = iField === 2; });
+  const icl = document.getElementById('icol-line');
+  if (icl) icl.value = iLineCol;
   const bn = document.getElementById('btn-inotes');
   if (bn) bn.classList.toggle('active', iNotes);
   ifDirty();
@@ -7985,6 +8080,10 @@ function ifApplyPatch(o) {
   if (stops.length >= 2) { iGrad = stops.map(([p, c]) => ({ p: Math.min(1, Math.max(0, p)), c })); iGradSel = 0; }
   if (isHex(co.edge)) iEdge = co.edge;
   iGradChanged();
+  const ct = o.contours && typeof o.contours === 'object' ? o.contours : {};
+  iContours = ct.on === true;
+  iCFill = ct.fill !== false;
+  if (isHex(ct.color)) iLineCol = ct.color;
   ifReleaseVoices();
   setSimView(o.view === 'interf' ? 'interf' : 'plate');
   if (simView === 'interf') { computeFrame(); scatterGrains(); }
@@ -7994,6 +8093,10 @@ function ifApplyPatch(o) {
 function ifBuildUI() {
   IDRV_PARAMS.forEach((list, i) => buildParamRows(list, document.getElementById('params-idrv' + (i + 1))));
   buildParamRows(IFIELD_PARAMS, document.getElementById('params-ifield'));
+  buildParamRows(ICONT_PARAMS, document.getElementById('params-icont'));
+  document.getElementById('btn-icont').addEventListener('click', () => { iContours = !iContours; ifRefresh(); });
+  document.getElementById('btn-icfill').addEventListener('click', () => { iCFill = !iCFill; ifRefresh(); });
+  document.getElementById('icol-line').addEventListener('input', e => { iLineCol = e.target.value; ifDirty(); });
   buildParamRows(IMIDI_PARAMS, document.getElementById('params-imidi'));
   // the plate's own rows in the shared sections
   ['param-basehz', 'param-motion', 'param-notebase', 'param-capture'].forEach(id => {
